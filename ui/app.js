@@ -1061,14 +1061,21 @@ function md(text) {
     "</div>"
   );
 }
+function figureName(label) {
+  return String(label).startsWith("T") ? "表 " + label.slice(1) : "图 " + label;
+}
 function translatedPage(text, page) {
+  text = text.replace(/\[\[TABLE:([IVXLCDM]+|\d+)\]\]/g, "[[FIG:T$1]]");
   const figures = p.figures?.[page] || [];
   if (!figures.length) return md(text);
   const existing = new Set(
-    [...text.matchAll(/\[\[FIG:(\d+)\]\]/g)].map((match) => +match[1]),
+    [...text.matchAll(/\[\[FIG:(T[IVXLCDM]+|T?\d+)\]\]/g)].map(
+      (match) => match[1],
+    ),
   );
   for (const item of figures) {
-    if (existing.has(item.label)) continue;
+    if (existing.has(String(item.label)) || typeof item.label === "string")
+      continue;
     const caption = new RegExp(
       "(^|\\n)(?=\\s*(?:\\*\\*\\s*)?(?:图|Fig\\.)\\s*" +
         item.label +
@@ -1085,20 +1092,20 @@ function translatedPage(text, page) {
   return (
     '<div class="md">' +
     text
-      .split(/\[\[FIG:(\d+)\]\]/g)
+      .split(/\[\[FIG:(T[IVXLCDM]+|T?\d+)\]\]/g)
       .map((piece, i) => {
         if (i % 2 === 0) return piece.trim() ? md(piece) : "";
-        const label = +piece;
-        if (!figures.some((item) => item.label === label)) return "";
+        const label = piece;
+        if (!figures.some((item) => String(item.label) === label)) return "";
         return (
           '<figure class="translationFigure"><button class="figureThumb" data-do="openFigure" data-v="' +
           label +
-          '" aria-label="打开图 ' +
-          label +
+          '" aria-label="打开' +
+          figureName(label) +
           '"><canvas data-figure="' +
           label +
-          '"></canvas></button><figcaption>图 ' +
-          label +
+          '"></canvas></button><figcaption>' +
+          figureName(label) +
           " · 点击查看原图，右键提问</figcaption></figure>"
         );
       })
@@ -1133,7 +1140,7 @@ async function drawFigure(canvas, doc, page, figure, width, scale = 1) {
 function drawThumbnails(page) {
   for (const canvas of $("paper").querySelectorAll("[data-figure]")) {
     const figure = p.figures[page].find(
-      (item) => item.label === +canvas.dataset.figure,
+      (item) => String(item.label) === canvas.dataset.figure,
     );
     if (!figure) continue;
     const width = Math.min(920, canvas.closest("figure").clientWidth - 18);
@@ -1149,12 +1156,14 @@ function drawThumbnails(page) {
 }
 let openedFigure;
 function openFigure(label) {
-  const figure = p.figures?.[p.page]?.find((item) => item.label === +label);
+  const figure = p.figures?.[p.page]?.find(
+    (item) => String(item.label) === String(label),
+  );
   if (!figure || !pdf) return;
   openedFigure = { doc: pdf, page: p.page, figure, zoom: 1 };
   show(
     "figure",
-    "图 " + label,
+    figureName(label),
     '<div class="row figureControls">' +
       btn("figureOut", "缩小", "minus", "border") +
       btn("figureFit", "适合窗口", "maximize", "border") +
@@ -1661,10 +1670,10 @@ $("question").onpaste = (e) => {
   );
 };
 function figureSource(canvas) {
-  const label = +canvas.dataset.figure,
+  const label = canvas.dataset.figure,
     page = p.page,
     doc = pdf;
-  const figure = p.figures[page].find((f) => f.label === label);
+  const figure = p.figures[page].find((f) => String(f.label) === label);
   const caption =
     canvas
       .closest("figure")
@@ -1676,7 +1685,7 @@ function figureSource(canvas) {
     await drawFigure(target, doc, page, figure, 1400);
     return {
       data: target.toDataURL(),
-      name: "图 " + label + " · 第 " + page + " 页",
+      name: figureName(label) + " · 第 " + page + " 页",
       caption,
     };
   };

@@ -152,6 +152,41 @@ async function open() {
 function set(k, v) {
   db.prepare("INSERT OR REPLACE INTO kv VALUES(?,?)").run(k, JSON.stringify(v));
 }
+const extracting = new Map();
+function ensureLayout(p) {
+  if (
+    p.tableLayoutVersion === 1 ||
+    jobs.some((j) => j.id === p.id && j.type === "翻译" && j.offset)
+  )
+    return;
+  if (extracting.has(p.id)) return extracting.get(p.id);
+  const task = figureLayout
+    .extract(
+      path.join(pdfDir, p.id + ".pdf"),
+      cwd,
+      path.join(lib, "reading", p.id, "figures"),
+    )
+    .then((layout) => {
+      if (!layout || exiting || docs[p.id] !== p) return;
+      // Preserve manually adjusted crops and anchors on previously translated pages.
+      for (const [page, items] of Object.entries(p.figures || {})) {
+        const prior = items.filter((item) => typeof item.label === "number");
+        if (!prior.length) continue;
+        const tables = (layout.figures[page] || []).filter(
+          (item) => typeof item.label === "string",
+        );
+        layout.figures[page] = [...prior, ...tables];
+        if (!tables.length && p.figureSources?.[page])
+          layout.figureSources[page] = p.figureSources[page];
+      }
+      Object.assign(p, layout, { tableLayoutVersion: 1 });
+      save(p);
+      syncReading(p, "翻译");
+    })
+    .finally(() => extracting.delete(p.id));
+  extracting.set(p.id, task);
+  return task;
+}
 function save(p) {
   db.exec("BEGIN");
   try {
@@ -443,14 +478,9 @@ async function pump() {
   let more = false;
   try {
     if (j.type === "翻译") {
-      if (!p.figures && !j.offset) {
-        const layout = await figureLayout.extract(
-          path.join(pdfDir, p.id + ".pdf"),
-          cwd,
-        );
+      if (!j.offset) {
+        await ensureLayout(p);
         if (j.cancelled || exiting || !jobs.includes(j)) return;
-        if (layout) Object.assign(p, layout);
-        else p.figures = {};
       }
       let i = j.offset ? j.page - 1 : j.priorityPage - 1;
       if (!p.pages[i]?.trim() || p.translations[i + 1])
@@ -464,6 +494,8 @@ async function pump() {
         rest.length > 7200
           ? Math.max(5600, rest.lastIndexOf("\n", 7200))
           : rest.length;
+      const cut = rest.lastIndexOf("[[", len);
+      if (cut > 0 && rest.indexOf("]]", cut) >= len - 1) len = cut;
       j.part = rest.slice(0, len);
     }
     save(p);
@@ -505,9 +537,11 @@ async function pump() {
       }
     } else if (j.type === "翻译") {
       const anchors = (text) =>
-        [...text.matchAll(/\[\[FIG:(\d+)\]\]/g)].map((m) => m[1]).join(",");
+        [...text.matchAll(/\[\[((?:FIG:\d+|TABLE:(?:[IVXLCDM]+|\d+)))\]\]/g)]
+          .map((m) => m[1])
+          .join(",");
       if (anchors(j.part) !== anchors(answer))
-        throw Error("译文缺少图号定位或顺序变化，请重试");
+        throw Error("译文缺少图表定位或顺序变化，请重试");
       j.offset = (j.offset || 0) + j.part.length;
       j.partial = (j.partial || "") + answer + "\n";
       if (j.offset >= figureLayout.translationSource(p, j.page).length) {
@@ -774,8 +808,20 @@ ipcMain.handle("desk", async (e, op, a = {}) => {
     }
     case "state":
       return snapshot(a.q);
-    case "info":
-      return p;
+    case "info": {
+      if (!p) return p;
+      if (Object.keys(p.translations).length && !p.tableLayoutVersion)
+        ensureLayout(p)?.catch((err) =>
+          console.warn("图表提取失败", err.message),
+        );
+      const translations = Object.fromEntries(
+        Object.entries(p.translations).map(([page, text]) => [
+          page,
+          figureLayout.withTables(text, p.figures?.[page]),
+        ]),
+      );
+      return { ...p, translations };
+    }
     case "pdf":
       if (p) return fs.promises.readFile(path.join(pdfDir, p.id + ".pdf"));
       break;

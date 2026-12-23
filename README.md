@@ -14,6 +14,10 @@ npm start
 在首次启动成功后，可以运行 `安装桌面快捷方式.ps1` 创建桌面入口。
 
 
+## 译文中的表格
+
+安装 PyMuPDF 后，工作台会从 PDF 中识别带编号的表格，在中文翻译和双语对照中显示可放大的原表。打开已有译文时会尝试按表号补入原表，保留已有中文表格。本地 Markdown 副本也会引用表格图片。表格截图保留原文，表内文字不会自动翻译。无边框表、跨页表或复杂版面可能需要对照原文核实。
+
 ## 图片提问与账号切换
 
 - 在译文中右键插图，选择「针对此图提问」或「添加到提问」。拖选包含插图的段落后，点击「图文提问」。点击插图本身可以放大查看。
@@ -34,6 +38,7 @@ npm start
 ## 测试
 
 ```powershell
+node tests/tables.cjs
 node tests/library-ui.cjs
 node tests/chat-save.cjs
 node tests/chat-save.cjs --attachments

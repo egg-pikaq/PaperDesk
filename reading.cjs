@@ -1,4 +1,5 @@
 // The database is authoritative. Markdown files are replaceable, per-paper copies.
+const { withTables } = require("./figures.cjs");
 const fs = require("node:fs"),
   path = require("node:path");
 function directory(lib, p) {
@@ -34,13 +35,20 @@ function mirror(lib, p, part) {
           "## 第 " +
           page +
           " 页\n\n" +
-          text.replace(/\[\[FIG:(\d+)\]\]/g, (_, label) => {
-            const image = "figures/figure-" + label + ".png";
-            return /^(0|[1-9]\d*)$/.test(label) &&
-              fs.existsSync(path.join(dir, image))
-              ? "![图 " + label + "](" + image + ")"
-              : "> 图 " + label + "可在工作台打开。";
-          }),
+          withTables(text, p.figures?.[page])
+            .replace(/\[\[TABLE:([IVXLCDM]+|\d+)\]\]/g, (_, label) => {
+              const image = "figures/table-" + page + "-" + label + ".png";
+              return fs.existsSync(path.join(dir, image))
+                ? "![表 " + label + "](" + image + ")"
+                : "> 表 " + label + " 可在工作台打开。";
+            })
+            .replace(/\[\[FIG:(\d+)\]\]/g, (_, label) => {
+              const image = "figures/figure-" + label + ".png";
+              return /^(0|[1-9]\d*)$/.test(label) &&
+                fs.existsSync(path.join(dir, image))
+                ? "![图 " + label + "](" + image + ")"
+                : "> 图 " + label + "可在工作台打开。";
+            }),
       )
       .join("\n\n");
     save("中文译文", content);

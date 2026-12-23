@@ -3,9 +3,10 @@ const path = require("node:path");
 const { execFile } = require("node:child_process");
 const { promisify } = require("node:util");
 
-async function extract(file, cwd) {
+async function extract(file, cwd, exportDir) {
   const run = promisify(execFile);
   const args = [path.join(__dirname, "figure_layout.py"), file];
+  if (exportDir) args.push("-", exportDir);
   const commands =
     process.platform === "win32"
       ? [
@@ -80,4 +81,27 @@ function stageUpdates(lib, docs, jobs, commit) {
 function translationSource(paper, page) {
   return paper.figureSources?.[page] || paper.pages[page - 1];
 }
-module.exports = { extract, stageUpdates, translationSource };
+// Place original grids in older translations without changing stored text.
+function withTables(text, items = []) {
+  for (const { label } of items) {
+    if (!/^T(?:[IVXLCDM]+|\d+)$/.test(label)) continue;
+    const n = label.slice(1),
+      marker = "[[TABLE:" + n + "]]";
+    if (text.includes(marker)) continue;
+    const caption = new RegExp(
+      "^[ \\t#*]*(?:表格?|Table)[ \\t]*" +
+        n +
+        "(?![IVXLCDM0-9])(?:[ *\\t]*\\n(?:[ \\t]*\\n)?[^\\n]+|[.:：． *\\t][^\\n]*)",
+      "im",
+    );
+    const match = caption.exec(text);
+    if (!match) {
+      text += "\n\n" + marker;
+      continue;
+    }
+    const at = match.index + match[0].length;
+    text = text.slice(0, at) + "\n\n" + marker + "\n\n" + text.slice(at);
+  }
+  return text;
+}
+module.exports = { withTables, extract, stageUpdates, translationSource };
