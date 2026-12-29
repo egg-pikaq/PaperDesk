@@ -16,3 +16,6 @@ auth.json
 credentials.json
 models_cache.json
 .DS_Store
+
+/Runtime/
+__pycache__/

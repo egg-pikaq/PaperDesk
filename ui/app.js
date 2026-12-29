@@ -652,6 +652,7 @@ function shelf() {
               d.id,
               "点击切换已读 / 未读",
             ) +
+            (d.trash ? "<span></span>" : btn("copyReference", "", "quote", "green", d.id, "复制论文索引，粘贴到论文助手中引用")) +
             btn("star", "", "star", d.star ? "star" : "", d.id, "收藏") +
             btn("edit", "", "ellipsis", "", d.id, "编辑论文") +
             "</div>"
@@ -720,11 +721,17 @@ function jobLabel(j, s = state) {
         ? "等待配置模型"
         : s.prefs.paused && ["翻译", "摘要"].includes(j.type)
           ? "已暂停"
-          : j.active
-            ? j.type === "翻译"
-              ? "正在译第 " + j.page + " 页"
-              : "处理中"
-            : "队列第 " + position + " 项";
+          : j.retryAt > Date.now()
+            ? "连接中断，将于 " +
+              new Date(j.retryAt).toLocaleTimeString() +
+              " 自动重试（第 " +
+              j.retryCount +
+              " 次）"
+            : j.active
+              ? j.type === "翻译"
+                ? "正在译第 " + j.page + " 页"
+                : "处理中"
+              : "队列第 " + position + " 项";
   return (
     j.type +
     " · " +
@@ -757,7 +764,7 @@ function tasks() {
             '</small><small class="warn">' +
             esc(j.error) +
             "</small></div>" +
-            (j.error ? btn("retry", "重试", "", "", j.key) : "") +
+            (j.error || j.retryAt ? btn("retry", "重试", "", "", j.key) : "") +
             btn("cancel", "", "x", "", j.key, "取消任务") +
             "</div>",
         )
@@ -1216,6 +1223,10 @@ function math(el) {
   });
 }
 async function open(id) {
+  delete $("pages").dataset.layout;
+  delete $("outline").dataset.paper;
+  setAnswerMode("strict");
+  $("bookScope").value="auto";
   await call("edit", { id, visit: true });
   p = await call("info", { id });
   $("library").hidden = true;
@@ -1227,6 +1238,7 @@ async function open(id) {
   draftVersion++;
   attachments = [];
   quote = $("question").value = "";
+  $("paperRefs").hidden = true;
   $("notes").value = p.notes;
   dirty = false;
   $("saved").textContent = "保存在本地";
@@ -1260,6 +1272,50 @@ async function open(id) {
     $("paper").textContent = "原文无法打开。" + e.message;
   }
 }
+let answerMode = "strict", previewTimer, previewRevision = 0;
+function setAnswerMode(value) {
+  answerMode = value;
+  for (const button of $("answerModes").children)
+    button.setAttribute("aria-pressed", String(button.dataset.v === value));
+}
+function previewScope() {
+  const revision = ++previewRevision;
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(async () => {
+    if (!p) return;
+    const plan = await call("scopePreview", {id:p.id,page:p.page,scope:$("bookScope").value,q:$("question").value});
+    if (!p || revision !== previewRevision) return;
+    const pages = plan.pages;
+    const label = pages.length > 3 ? pages.length + " 页" : "第 " + pages.join("、") + " 页";
+    $("scope").textContent = !pages.length ? "范围内无正文" : label + (plan.scan ? " · 本地 OCR" : " · 约 " + plan.size + " 字符");
+    $("scope").title = (plan.scan ? "扫描版按目录和已识别页检索。":"") + "本篇正文参考 PDF 页码 " + pages.join("、") + "。不含问题、选文、历史和其他引用。";
+  },180);
+}
+$("bookScope").onchange = previewScope;
+function renderOutline() {
+  const nav = $("outline");
+  if (nav.dataset.paper === p.id && nav.dataset.page === String(p.page)) return;
+  const same = nav.dataset.paper === p.id;
+  const opened = new Set(same ? Array.from(nav.querySelectorAll("details[open]"), d=>d.dataset.start) : []);
+  nav.dataset.paper = p.id;
+  nav.dataset.page = p.page;
+  const entries = p.outline.length ? p.outline : Array.from({length:p.total},(_,i)=>({title:"第 "+(i+1)+" 页",page:i+1}));
+  const active = entries.findLastIndex(o => o.page <= p.page);
+  const link = (o,i) => btn("cite", o.title, "", active === i ? "active" : "", o.page, "PDF 第 "+o.page+" 页");
+  let html="<h3>目录</h3>";
+  for(let i=0;i<entries.length;i++){
+    const entry=entries[i];
+    if(entries[i+1]?.level !== 2) {html+=link(entry,i);continue;}
+    const first=i;
+    let children="";
+    while(entries[i+1]?.level===2) {i++;children+=link(entries[i],i);}
+    const current=first<=active && active<=i;
+    html+='<details data-start="'+entry.page+'" class="'+(current?"current":"")+'" '+(current||opened.has(String(entry.page))?"open":"")+'><summary>'+link(entry,first)+'</summary>'+children+'</details>';
+  }
+  nav.innerHTML=html;
+  const current=nav.querySelector(".active");
+  if(current) nav.scrollTop=Math.max(0,current.offsetTop-nav.offsetTop-nav.clientHeight/3);
+}
 function topbar() {
   if (!p) return;
   $("rTop").innerHTML =
@@ -1279,6 +1335,8 @@ function topbar() {
       "border",
       p.id,
     ) +
+    btn("tasks", (state.prefs.paused ? "任务已暂停" : "任务中心") +
+      (state.jobs.length ? " · " + state.jobs.length : ""), "list-checks") +
     btn(
       "assistant",
       "论文助手",
@@ -1290,47 +1348,67 @@ function topbar() {
       .map((x, i) => btn("mode", x, "", mode === i ? "active" : "", i))
       .join("") +
     (mode === 0 || mode === 2
-      ? btn(
+      ? btn("formula", "框选公式", "square-dashed", drawing === "formula" ? "active" : "", "", "拖选后可调整范围，也可按住 Alt 拖动") +
+        btn(
           "crop",
           "",
           "scan-line",
-          drawing ? "active" : "",
+          drawing === "crop" ? "active" : "",
           "",
           "框选图片或公式提问",
+        ) +
+        btn(
+          "areaMark",
+          "框选高亮",
+          "highlighter",
+          drawing === "areaMark" ? "active" : "",
+          "",
+          "在原文上拖动，标注公式、图片或任意区域",
         )
       : "");
-  $("outline").innerHTML =
-    "<h3>目录</h3>" +
-    (p.outline.length
-      ? p.outline.map((o) => btn("cite", o.title, "", "", o.page)).join("")
-      : Array.from({ length: p.total }, (_, i) =>
-          btn(
-            "cite",
-            "第 " + (i + 1) + " 页",
-            "",
-            p.page === i + 1 ? "active" : "",
-            i + 1,
-          ),
-        ).join(""));
-  $("pages").innerHTML =
-    mode === 3
-      ? "<small>AI 生成内容请对照原文核实</small>"
-      : btn("prev", "", "chevron-left", "", "", "上一页") +
-        '<input id="number" value="' +
-        p.page +
-        '"> / ' +
-        p.total +
-        btn("next", "", "chevron-right", "", "", "下一页") +
-        '<div style="width:20px"></div>' +
-        btn("out", "", "minus", "", "", "缩小") +
-        btn("reset", Math.round(zoom * 100) + "%", "", "", "", "重置缩放") +
-        btn("in", "", "plus", "", "", "放大");
-  if ($("number"))
-    $("number").onkeydown = (e) => {
-      if (e.key === "Enter") go(Number(e.target.value));
-    };
-  $("scope").textContent =
-    "第 " + p.page + " 页 · " + (p.local ? "仅本地收录" : "当前论文");
+  renderOutline();
+  const pages = $("pages");
+  // Keep the input and its selection intact when background jobs refresh the reader.
+  const layout = mode === 3 ? "summary" : p.id;
+  if (pages.dataset.layout !== layout) {
+    pages.dataset.layout = layout;
+    pages.innerHTML =
+      mode === 3
+        ? "<small>AI 生成内容请对照原文核实</small>"
+        : btn("prev", "", "chevron-left", "", "", "上一页") +
+          '<input id="number" inputmode="numeric" autocomplete="off" aria-label="跳转到 PDF 页码" title="输入 PDF 页码，按回车跳转（Ctrl+G）"> / ' +
+          p.total +
+          btn("jumpPage", "跳转", "", "border", "", "跳转到指定页（Enter）") +
+          btn("next", "", "chevron-right", "", "", "下一页") +
+          btn("out", "", "minus", "", "", "缩小") +
+          btn("reset", "100%", "", "", "", "重置缩放") +
+          btn("in", "", "plus", "", "", "放大");
+    const field = $("number");
+    if (field) {
+      field.onfocus = () => field.select();
+      field.onclick = () => field.select();
+      field.onkeydown = (e) => {
+        if (e.isComposing) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          jumpPage();
+        } else if (e.key === "Escape") {
+          field.value = p.page;
+          field.blur();
+        }
+      };
+    }
+  }
+  const field = $("number");
+  if (field) {
+    if (field.dataset.current !== String(p.page)) {
+      field.dataset.current = p.page;
+      field.value = p.page;
+    }
+    pages.querySelector('[data-do="reset"]').textContent =
+      Math.round(zoom * 100) + "%";
+  }
+  previewScope();
   icons();
 }
 function work(type) {
@@ -1368,6 +1446,7 @@ async function render(reset = true) {
     pg = p.page;
   drawing = false;
   topbar();
+  clearFormula();
   $("selection").hidden = true;
   if (reset) {
     el.scrollTop = 0;
@@ -1443,16 +1522,64 @@ async function render(reset = true) {
     const layer = document.createElement("div");
     layer.className = "textLayer";
     sheet.append(layer);
-    await new pdfjs.TextLayer({
-      textContentSource: await page.getTextContent(),
-      container: layer,
-      viewport,
-    }).render();
+    sheet.onpointerdown = crop;
+    paintMarks();
+    const content = await page.getTextContent();
+    if (serial !== n) return;
+    if (content.items.some(item => item.str?.trim())) {
+      await new pdfjs.TextLayer({
+        textContentSource: content,
+        container: layer,
+        viewport,
+      }).render();
+    } else {
+      await scanText(layer, p.id, pg, viewport);
+    }
     if (serial !== n) return;
     paintMarks();
-    sheet.onpointerdown = crop;
   } catch (e) {
     if (n === serial) flash("页面加载失败 " + e.message);
+  }
+}
+async function scanText(layer, id, page, viewport) {
+  layer.classList.add("scanLines");
+  const status = document.createElement("small");
+  status.className = "scanStatus";
+  status.textContent = "正在识别文字 · 可先框选高亮";
+  layer.parentElement.append(status);
+  // Skip pages the reader scrolls through quickly.
+  await new Promise(resolve => setTimeout(resolve, 350));
+  if (!layer.isConnected) return;
+  try {
+    const rows = await call("scanLayer", { id, page });
+    if (!layer.isConnected) return;
+    if (!rows.length) {
+      status.textContent = "未识别到文字 · 可用框选高亮";
+      return;
+    }
+    const measure = document.createElement("canvas").getContext("2d");
+    const fragment = document.createDocumentFragment();
+    for (const [x,y,w,h,text] of rows) {
+      const size = h * viewport.height;
+      const font = size + 'px "Microsoft YaHei", sans-serif';
+      measure.font = font;
+      const scale = w * viewport.width / Math.max(1,measure.measureText(text).width);
+      const span = document.createElement("span");
+      span.textContent = text;
+      if (!/[\u4e00-\u9fff]{3}/.test(text) && /[=√∫∑λθα±^<>]|\d|^(sin|cos|tan|log)$/i.test(text))
+        span.className = "mathFragment";
+      Object.assign(span.style, {
+        left: x * 100 + "%", top: y * 100 + "%",
+        font, lineHeight: "1", transform: "scaleX(" + scale + ")",
+      });
+      fragment.append(span);
+    }
+    layer.append(fragment);
+    status.remove();
+  } catch {
+    status.textContent = "文字识别失败 · 可框选高亮，重新打开本页可重试";
+  } finally {
+    if (status.isConnected) setTimeout(()=>status.remove(),4000);
   }
 }
 function findMarkRange(root, text) {
@@ -1478,10 +1605,36 @@ function findMarkRange(root, text) {
   range.setEnd(end, offset + 1);
   return range;
 }
+function readableSelection(range) {
+  const fragment = range.cloneContents();
+  for (const formula of fragment.querySelectorAll(".katex")) {
+    const tex = formula.querySelector("annotation")?.textContent;
+    if (tex) formula.replaceWith("$" + tex + "$");
+  }
+  return fragment.textContent.trim();
+}
 function translationRange(root, mark) {
   if (!root) return null;
   if (!Number.isInteger(mark.start) || !Number.isInteger(mark.end))
     return findMarkRange(root, mark.text);
+  const formulas = Array.from(root.querySelectorAll(".katex"));
+  const matches = formulas.filter(
+    (el) =>
+      "$" + el.querySelector("annotation")?.textContent + "$" === mark.text,
+  );
+  if (matches.length) {
+    const prefix = document.createRange();
+    prefix.selectNodeContents(root);
+    const exact = matches.find((el) => {
+      prefix.setEndBefore(el);
+      return prefix.toString().length === mark.start;
+    });
+    if (exact || matches.length === 1) {
+      const r = document.createRange();
+      r.selectNode(exact || matches[0]);
+      return r;
+    }
+  }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   let offset = 0,
@@ -1495,9 +1648,21 @@ function translationRange(root, mark) {
     }
     if (started && mark.end <= next) {
       range.setEnd(node, mark.end - offset);
-      return range.toString().trim() === mark.text
-        ? range
-        : findMarkRange(root, mark.text);
+      if (
+        range.toString().trim() === mark.text ||
+        readableSelection(range) === mark.text
+      )
+        return range;
+      // KaTeX exposes both MathML and visible glyphs. Selection omits the hidden copy.
+      if (formulas.some((el) => range.intersectsNode(el))) {
+        const fragment = range.cloneContents();
+        fragment
+          .querySelectorAll(".katex-mathml,annotation")
+          .forEach((el) => el.remove());
+        const norm = (s) => s.normalize("NFKC").replace(/[\s\u200b]/g, "");
+        if (norm(fragment.textContent) === norm(mark.text)) return range;
+      }
+      return findMarkRange(root, mark.text);
     }
     offset = next;
   }
@@ -1531,6 +1696,14 @@ function paintMarks() {
   overlay.className = "highlightOverlay";
   overlay.setAttribute("aria-hidden", "true");
   const visibleRanges = [];
+  const root = $("translationPage")?.querySelector(".md");
+  const formulas = Array.from(root?.querySelectorAll(".katex") || []);
+  const images = Array.from(
+    root?.querySelectorAll("canvas[data-figure]") || [],
+  );
+  root
+    ?.querySelectorAll(".objectMark")
+    .forEach((el) => el.classList.remove("objectMark"));
   for (const mark of p.marks.filter((mark) => mark.page === p.page)) {
     if (sheet && mark.source !== "translation") {
       const legacy = mark.source ? null : findMarkRange(layer, mark.text);
@@ -1546,12 +1719,24 @@ function paintMarks() {
         overlay.append(box);
       }
     }
-    if (mark.source !== "original") {
-      const range = translationRange(
-        $("translationPage")?.querySelector(".md"),
-        mark,
-      );
-      if (range) visibleRanges.push(range);
+    if (mark.source !== "original" && root) {
+      const range = translationRange(root, mark);
+      if (range) {
+        visibleRanges.push(range);
+        for (const el of [...formulas, ...images]) {
+          if (range.intersectsNode(el))
+            (el.closest(".figureThumb") || el).classList.add("objectMark");
+        }
+      }
+    }
+    if (mark.rects?.length === 1) {
+      for (const canvas of images) {
+        const item = p.figures?.[p.page]?.find(
+          (f) => String(f.label) === canvas.dataset.figure,
+        );
+        if (item?.rect.every((v, i) => Math.abs(v - mark.rects[0][i]) < 0.002))
+          canvas.closest(".figureThumb").classList.add("objectMark");
+      }
     }
   }
   if (overlay.childElementCount) sheet.append(overlay);
@@ -1567,9 +1752,104 @@ async function updateMark(id, operation) {
     chat();
   }
 }
+let formulaBox;
+function clearFormula() {
+  if (!formulaBox) return;
+  formulaBox.remove();
+  formulaBox = null;
+  $("selection").hidden = true;
+}
+function selectFormula(event, sheet) {
+  event.preventDefault();
+  window.getSelection().removeAllRanges();
+  const box = document.createElement("div");
+  formulaBox = box;
+  box.className = "formulaBox";
+  for (const corner of ["nw","ne","sw","se"]) {
+    const handle = document.createElement("i");
+    handle.dataset.corner = corner;
+    box.append(handle);
+  }
+  // A click without dragging should dismiss the selection without flashing handles.
+  box.hidden = true;
+  sheet.append(box);
+  const menu = $("selection");
+  let left, top, right, bottom;
+  function finish() {
+    const bounds = sheet.getBoundingClientRect();
+    const width = right-left, height = bottom-top;
+    if (width < 4 || height < 4) return clearFormula();
+    const area = [left/bounds.width,top/bounds.height,width/bounds.width,height/bounds.height];
+    const page = p.page;
+    selectedMark = {id:p.id,mark:{page,source:"original",rects:[area],
+      text:"公式区域 · 距页顶 " + Math.round(area[1]*100) + "%"}};
+    const canvas = sheet.querySelector("canvas");
+    selectedFigures = [async () => {
+      const target=document.createElement("canvas");
+      const x=Math.floor(area[0]*canvas.width), y=Math.floor(area[1]*canvas.height);
+      target.width=Math.ceil((area[0]+area[2])*canvas.width)-x;
+      target.height=Math.ceil((area[1]+area[3])*canvas.height)-y;
+      target.getContext("2d").drawImage(canvas,-x,-y);
+      return {data:target.toDataURL(),name:"第 "+page+" 页公式截图"};
+    }];
+    menu.innerHTML=btn("askFigure","提问","message-circle")+
+      btn("mark","高亮","highlighter")+btn("copyFigure","复制图片","copy");
+    icons();
+    menu.hidden=false;
+    const rect=box.getBoundingClientRect();
+    const half=menu.offsetWidth/2+6;
+    menu.style.left=Math.max(half,Math.min(innerWidth-half,rect.left+rect.width/2))+"px";
+    const below=rect.bottom+12, above=rect.top-menu.offsetHeight-12;
+    menu.style.top=(below+menu.offsetHeight<innerHeight ? below : Math.max(6,above))+"px";
+  }
+  function drag(e,corner) {
+    e.preventDefault();
+    e.stopPropagation();
+    menu.hidden=true;
+    const bounds=sheet.getBoundingClientRect();
+    const x=e.clientX-bounds.left,y=e.clientY-bounds.top;
+    const anchorX=corner ? (corner.includes("w") ? right : left) : x;
+    const anchorY=corner ? (corner.includes("n") ? bottom : top) : y;
+    const origin=[left,top,right,bottom];
+    const moving=corner==="move";
+    sheet.setPointerCapture(e.pointerId);
+    function move(m) {
+      const rect=sheet.getBoundingClientRect();
+      const a=Math.max(0,Math.min(rect.width,m.clientX-rect.left));
+      const b=Math.max(0,Math.min(rect.height,m.clientY-rect.top));
+      if(moving) {
+        const dx=Math.max(-origin[0],Math.min(rect.width-origin[2],a-x));
+        const dy=Math.max(-origin[1],Math.min(rect.height-origin[3],b-y));
+        [left,top,right,bottom]=[origin[0]+dx,origin[1]+dy,origin[2]+dx,origin[3]+dy];
+      } else {
+        left=Math.min(anchorX,a);right=Math.max(anchorX,a);
+        top=Math.min(anchorY,b);bottom=Math.max(anchorY,b);
+      }
+      box.hidden = right - left < 4 || bottom - top < 4;
+      Object.assign(box.style,{left:left+"px",top:top+"px",width:right-left+"px",height:bottom-top+"px"});
+    }
+    sheet.onpointermove=move;
+    sheet.onpointerup=sheet.onpointercancel=sheet.onlostpointercapture=(end)=>{
+      sheet.onpointermove=sheet.onpointerup=sheet.onpointercancel=sheet.onlostpointercapture=null;
+      if (!box.isConnected) return;
+      if (drawing==="formula") action("formula");
+      if (end.type!=="pointerup") return clearFormula();
+      move(end);
+      finish();
+    };
+    move(e);
+  }
+  box.onpointerdown=e=>drag(e,e.target.dataset.corner || "move");
+  drag(event);
+}
 function crop(e) {
+  if (e.button !== 0 || !e.isPrimary) return;
+  if (drawing==="formula" || (!drawing && (e.altKey || e.target.closest(".scanLines") &&
+      (e.target.classList.contains("scanLines") || e.target.classList.contains("mathFragment")))))
+    return selectFormula(e,e.currentTarget);
   if (!drawing) return;
   e.preventDefault();
+  const tool = drawing;
   const sheet = e.currentTarget,
     canvas = sheet.querySelector("canvas"),
     rect = sheet.getBoundingClientRect(),
@@ -1594,33 +1874,69 @@ function crop(e) {
       height: h + "px",
     });
   };
-  sheet.onpointerup = () => {
-    sheet.onpointermove = sheet.onpointerup = null;
-    drawing = false;
-    sheet.classList.remove("draw");
-    box.remove();
-    topbar();
-    if (w > 8 && h > 8) {
-      const c = document.createElement("canvas"),
-        ratio = canvas.width / rect.width;
-      c.width = w * ratio;
-      c.height = h * ratio;
-      c.getContext("2d").drawImage(
-        canvas,
-        left * ratio,
-        top * ratio,
-        c.width,
-        c.height,
-        0,
-        0,
-        c.width,
-        c.height,
-      );
-      addImages([
-        async () => ({ data: c.toDataURL(), name: "第 " + p.page + " 页截图" }),
-      ]);
-    }
-  };
+  sheet.onpointerup =
+    sheet.onpointercancel =
+    sheet.onlostpointercapture =
+      (event) => {
+        const save =
+          event.type === "pointerup" && drawing === tool && sheet.isConnected;
+        if (save) sheet.onpointermove(event);
+        sheet.onpointermove =
+          sheet.onpointerup =
+          sheet.onpointercancel =
+          sheet.onlostpointercapture =
+            null;
+        box.remove();
+        if (!sheet.isConnected) return;
+        drawing = false;
+        sheet.classList.remove("draw", "marking");
+        topbar();
+        if (!save) return;
+        if (tool === "areaMark") {
+          if (!(w >= 4 && h >= 4)) return flash("请拖动框选需要高亮的区域");
+          const area = [
+            left / rect.width,
+            top / rect.height,
+            w / rect.width,
+            h / rect.height,
+          ];
+          const text =
+            "区域高亮 · 距页顶 " +
+            Math.round(100 * area[1]) +
+            "%，距左侧 " +
+            Math.round(100 * area[0]) +
+            "%";
+          updateMark(p.id, {
+            mark: { page: p.page, source: "original", text, rects: [area] },
+          })
+            .then(() => flash("区域高亮已保存"))
+            .catch((err) => flash(err.message));
+          return;
+        }
+        if (w > 8 && h > 8) {
+          const c = document.createElement("canvas"),
+            ratio = canvas.width / rect.width;
+          c.width = w * ratio;
+          c.height = h * ratio;
+          c.getContext("2d").drawImage(
+            canvas,
+            left * ratio,
+            top * ratio,
+            c.width,
+            c.height,
+            0,
+            0,
+            c.width,
+            c.height,
+          );
+          addImages([
+            async () => ({
+              data: c.toDataURL(),
+              name: "第 " + p.page + " 页截图",
+            }),
+          ]);
+        }
+      };
 }
 async function addImages(items) {
   if (attachments.length + pendingImages + items.length > 8) {
@@ -1694,15 +2010,51 @@ $("paper").oncontextmenu = (e) => {
   const canvas = e.target
     .closest(".translationFigure")
     ?.querySelector("canvas[data-figure]");
-  if (!canvas) return;
+  const formula = e.target.closest("#translationPage .katex");
+  if (!canvas && !formula) return;
   e.preventDefault();
-  selectedFigures = [figureSource(canvas)];
+  window.getSelection().removeAllRanges();
   const menu = $("selection");
-  menu.innerHTML =
-    btn("askFigure", "针对此图提问") +
-    btn("addFigure", "添加到提问") +
-    btn("copyFigure", "复制图片") +
-    btn("openFigure", "查看大图", "", "", canvas.dataset.figure);
+  if (formula) {
+    const root = $("translationPage").querySelector(".md");
+    const prefix = document.createRange();
+    prefix.selectNodeContents(root);
+    prefix.setEndBefore(formula);
+    const start = prefix.toString().length;
+    const text =
+      formula.querySelector("annotation")?.textContent || formula.textContent;
+    selectedMark = {
+      id: p.id,
+      mark: {
+        page: p.page,
+        source: "translation",
+        start,
+        end: start + formula.textContent.length,
+        text: "$" + text + "$",
+      },
+    };
+    menu.innerHTML = btn("mark", "高亮公式", "highlighter");
+  } else {
+    const item = p.figures[p.page].find(
+      (f) => String(f.label) === canvas.dataset.figure,
+    );
+    selectedMark = {
+      id: p.id,
+      mark: {
+        page: p.page,
+        source: "original",
+        text: figureName(canvas.dataset.figure),
+        rects: [item.rect],
+      },
+    };
+    selectedFigures = [figureSource(canvas)];
+    menu.innerHTML =
+      btn("mark", "高亮", "highlighter") +
+      btn("askFigure", "针对此图提问") +
+      btn("addFigure", "添加到提问") +
+      btn("copyFigure", "复制图片") +
+      btn("openFigure", "查看大图", "", "", canvas.dataset.figure);
+  }
   menu.hidden = false;
   const half = menu.offsetWidth / 2 + 6;
   menu.style.left =
@@ -1716,6 +2068,21 @@ function compose() {
   chat();
   if (hidden) render(false);
   $("question").focus();
+}
+function jumpPage() {
+  const field = $("number");
+  if (!field || !p) return;
+  const value = field.value.trim().normalize("NFKC");
+  const page = Number(value);
+  if (!/^[0-9]+$/.test(value) || page < 1 || page > p.total) {
+    flash("请输入 1 到 " + p.total + " 之间的整数页码");
+    field.focus();
+    field.select();
+    return;
+  }
+  field.value = page;
+  field.blur();
+  return go(page);
 }
 async function go(num) {
   if (!p || !Number.isInteger(num) || num < 1 || num > p.total) {
@@ -1771,7 +2138,8 @@ function chat() {
     bottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
   $("sideTabs").innerHTML = ["论文助手", "笔记", "高亮"]
     .map((s, i) => btn("side", s, "", side === i ? "active" : "", i))
-    .join("");
+    .join("") +
+    btn("sideBottom", "到底部", "arrow-down-to-line", "sideBottom", "", "回到当前侧栏底部");
   $("notes").hidden = side !== 1 || !editingSideNote;
   el.hidden = side === 1 && editingSideNote;
   $("compose").hidden = $("modelBar").hidden = side !== 0;
@@ -1779,6 +2147,9 @@ function chat() {
   const noteJob = state.jobs.find(
     (j) => j.id === p.id && j.type === "整理笔记",
   );
+  $("organizeNotes").hidden = side !== 1;
+  $("organizeNotes").disabled = !!noteJob;
+  $("organizeNotes").title = noteJob ? "请在任务中心查看整理进度或重试" : "用当前 AI 整理本篇所有笔记";
   if (noteJob || !dirty)
     $("saved").textContent = noteJob
       ? noteJob.error
@@ -1821,7 +2192,8 @@ function chat() {
             esc(m.text) +
             "</div>",
         )
-        .join("") || "<small>选中原文中的文字即可添加高亮。</small>";
+        .join("") ||
+      "<small>选中文字、框选原文区域，或右键高亮译文公式和图表。</small>";
     icons();
     return;
   }
@@ -1831,7 +2203,7 @@ function chat() {
       ? ""
       : '<div class="intro"><div class="row green">' +
         icon("sparkles") +
-        "<h3>从这篇论文开始提问</h3></div><p>选中文字，或用原文上方的框选工具截取图表与公式。回答会保存在这篇论文中。</p>" +
+        "<h3>从这篇论文开始提问</h3></div><p>选中文字或框选图表提问。跨篇对比时，点击论文列表的引号按钮，粘贴索引后输入问题。</p>" +
         [
           "这篇论文解决了什么问题？",
           "解释当前页的关键公式",
@@ -1848,10 +2220,11 @@ function chat() {
           " 页 " +
           esc(c.quote.slice(0, 55)) +
           "</small>" +
+          (c.references?.length ? '<div class="chatRefs">' + esc(referenceNames(c.references)) + '</div>' : "") +
           esc(c.q) +
           "</div>" +
           '<small class="responseLabel">' +
-          esc(modelUI.label(c.route)) +
+          esc(modelUI.label(c.route)) + ({web:" · 联网研究",expand:" · 扩展回答",strict:" · 就题论题"}[c.mode] || "") +
           "</small>" +
           md(c.a) +
           btn("saveAnswer", "存入笔记", "notebook-pen", "sm", i),
@@ -1903,13 +2276,43 @@ function chat() {
   math(el);
   if (bottom || !p.chat.length) el.scrollTop = el.scrollHeight;
 }
-function enableAI(fn, permission) {
-  if (p.local || !state.prefs.consent || permission?.needed) {
+function referenceNames(titles) {
+  return titles.map((title, i) => "引用" + (i + 1) + " · " + title).join("\n");
+}
+function previewReferences(question) {
+  return /\[\[PD:/i.test(question)
+    ? call("previewReferences", {id:p.id, q:question})
+    : [];
+}
+$("question").oninput = async () => {
+  previewScope();
+  const input = $("question"), value = input.value, preview = $("paperRefs");
+  const id = p?.id;
+  let label;
+  try {
+    const refs = await previewReferences(value);
+    label = referenceNames(refs.map(ref => ref.title));
+    if (!label && /\[\[PD:/i.test(value)) label = "已引用当前论文";
+  } catch (err) {
+    label = err.message.replace(/^.*Error: /, "");
+  }
+  if (p?.id !== id || input.value !== value) return;
+  preview.textContent = label;
+  preview.hidden = !label;
+};
+function enableAI(fn, permission, notesOnly = false, refs = []) {
+  if (p.local || !state.prefs.consent || permission?.needed || refs.some(ref => ref.local)) {
     callback = fn;
     show(
       "consent",
-      permission ? "使用外部 API 问答" : "使用 Codex 处理本次请求",
-      (permission
+      notesOnly ? "自动整理本篇笔记" : permission ? "使用外部 API 问答" : "使用 Codex 处理本次请求",
+      (refs.length
+        ? "<p>本次将问题、选文、附件和当前论文及以下引用论文的正文摘录发送给 " +
+          (permission ? esc(permission.base) + "，由服务商计费" : "Codex，使用套餐额度") +
+          "。</p><div class=\"chatRefs\">" + esc(referenceNames(refs.map(ref=>ref.title))) + "</div>"
+        : notesOnly
+        ? "<p>将本篇笔记和论文题名发送给 " + (permission ? esc(permission.base) + "，由服务商单独计费" : "Codex，使用套餐额度") + "。整理完成后自动保存。</p>"
+        : permission
         ? "<p>将问题、相关论文正文和此服务的近期对话发送到 <b>" +
           esc(permission.base) +
           "</b>，由服务商单独计费。" +
@@ -1925,7 +2328,7 @@ function enableAI(fn, permission) {
     );
   } else return fn();
 }
-function send() {
+async function send() {
   if (pendingImages) return flash("图片正在载入，请稍候");
   const image = attachments.length ? attachments.map((x) => x.data) : undefined;
   const question =
@@ -1946,16 +2349,27 @@ function send() {
   const permission = modelUI.permission(selection);
   if (permission && image)
     return flash("外部 API 仅支持文字，请移除截图或切换至 Codex");
-  const id = p.id;
+  const mode = answerMode, scope = $("bookScope").value;
+  if(mode === "web" && selection.provider !== "codex") return flash("联网研究请先选择 Codex 模型");
+  const id = p.id, draft = $("question").value;
+  let refs;
+  try {
+    refs = await previewReferences(question);
+  } catch (err) {
+    return flash(err.message.replace(/^.*Error: /, ""));
+  }
+  if (p?.id !== id || draft !== $("question").value) return;
   return enableAI(async () => {
+    if (p?.id !== id || draft !== $("question").value) return;
     permission?.approve();
     try {
       await call("start", {
         id,
         selection,
         confirmed: permission?.revision,
-        type: "问答",
+        type: "问答", mode, scope,
         q: question,
+        approvedRefs: refs.map(ref => ref.id),
         quote: [
           quote,
           ...attachments.map(
@@ -1975,9 +2389,11 @@ function send() {
     draftVersion++;
     attachments = [];
     quote = $("question").value = "";
+    $("paperRefs").hidden = true;
+    previewScope();
     chat();
     $("discussion").scrollTop = $("discussion").scrollHeight;
-  }, permission);
+  }, permission, false, refs);
 }
 let saving = 0,
   dirty = false,
@@ -2026,6 +2442,7 @@ $("question").onkeydown = (e) => {
   }
 };
 $("paper").onmouseup = (e) => {
+  if (formulaBox) return;
   const selection = window.getSelection(),
     sel = selection.toString().trim();
   selectedMark = null;
@@ -2054,14 +2471,29 @@ $("paper").onmouseup = (e) => {
       prefix.selectNodeContents(translation);
       prefix.setEnd(range.startContainer, range.startOffset);
       const start = prefix.toString().length;
+      const mathNodes = Array.from(
+        translation.querySelectorAll(".katex"),
+      ).filter((el) => range.intersectsNode(el));
+      // Expand a partial glyph selection to the whole formula before saving.
+      if (mathNodes.length) {
+        const first = mathNodes[0],
+          last = mathNodes.at(-1);
+        if (first.contains(range.startContainer)) range.setStartBefore(first);
+        if (last.contains(range.endContainer)) range.setEndAfter(last);
+        prefix.setEnd(range.startContainer, range.startOffset);
+      }
+      const offset = mathNodes.length ? prefix.toString().length : start;
       selectedMark = {
         id: p.id,
         mark: {
           page: p.page,
-          text: sel.slice(0, 7000),
+          text: (mathNodes.length
+            ? readableSelection(range) || sel
+            : sel
+          ).slice(0, 7000),
           source: "translation",
-          start,
-          end: start + range.toString().length,
+          start: offset,
+          end: offset + range.toString().length,
         },
       };
     }
@@ -2088,15 +2520,19 @@ $("paper").onmouseup = (e) => {
     $("selection").dataset.text = sel.slice(0, 7000);
   }
 };
+// Clear before the sheet starts a new drag and stops pointerdown propagation.
 document.addEventListener("pointerdown", (e) => {
-  if (!e.target.closest("#selection")) $("selection").hidden = true;
-});
+  if (e.target.closest("#selection,.formulaBox")) return;
+  clearFormula();
+  $("selection").hidden = true;
+}, { capture: true });
 window.addEventListener("resize", () => {
   applyAssistantWidth();
   clearTimeout(window.resizeTimer);
   window.resizeTimer = setTimeout(() => render(false), 150);
 });
 async function action(k, v) {
+  if (["askFigure","copyFigure","mark"].includes(k)) clearFormula();
   const d = state.list.find((x) => x.id === v) || p;
   const change = (a) => call("edit", { id: d.id, ...a });
   switch (k) {
@@ -2230,6 +2666,9 @@ async function action(k, v) {
       return call("readingFiles", { id: p.id });
     case "settings":
       return settings();
+    case "copyReference":
+      await call("copyReference", { id: v });
+      return flash("已复制论文索引，粘贴到论文助手即可跨论文提问");
     case "tasks":
       return tasks();
     case "check":
@@ -2351,6 +2790,8 @@ async function action(k, v) {
       zoom = 1;
       render();
       break;
+    case "jumpPage":
+      return jumpPage();
     case "prev":
     case "next":
       return go(p.page + (k === "prev" ? -1 : 1));
@@ -2371,16 +2812,34 @@ async function action(k, v) {
           : Math.max(0.5, Math.min(3, zoom + (k === "in" ? 0.15 : -0.15)));
       render(false);
       break;
+    case "answerMode":
+      setAnswerMode(v);
+      if(v==="web") flash("联网研究使用 Codex 搜索公开网页并附来源");
+      return;
+    case "sideBottom": {
+      const content = side === 1 && editingSideNote ? $("notes") : $("discussion");
+      content.scrollTop = content.scrollHeight;
+      break;
+    }
     case "side":
       side = +v;
       chat();
       break;
+    case "formula":
+    case "areaMark":
     case "crop":
       if ($("sheet")) {
-        drawing = !drawing;
-        $("sheet").classList.toggle("draw", drawing);
+        drawing = drawing === k ? false : k;
+        window.getSelection().removeAllRanges();
+        $("sheet").classList.toggle("draw", !!drawing);
+        $("sheet").classList.toggle("marking", drawing === "areaMark");
         topbar();
-        if (drawing) flash("拖动框选公式或图片");
+        if (drawing)
+          flash(
+            drawing === "areaMark"
+              ? "在原文上拖动框选，松开保存高亮，Esc 取消"
+              : "拖动框选公式或图片",
+          );
       }
       break;
     case "suggest":
@@ -2441,24 +2900,29 @@ async function action(k, v) {
     }
     case "unmark":
       return updateMark(p.id, { remove: v });
+    case "organizeNotes":
     case "saveAnswer": {
+      const notesOnly = k === "organizeNotes", id = p.id;
+      if (notesOnly && !$("notes").value.trim()) return flash("先写下笔记或添加原文摘录，再自动整理");
       const selection = modelUI.current(),
         permission = modelUI.permission(selection);
       return enableAI(async () => {
         if (dirty && !(await lastWrite)) return;
+        if (p?.id !== id || dirty) return flash("笔记仍在保存，请稍后再试");
         await call("start", {
-          id: p.id,
+          id,
           type: "整理笔记",
-          answerIndex: +v,
+          ...(notesOnly ? {notesOnly: true} : {answerIndex: +v}),
           selection,
           confirmed: permission?.revision,
         });
         permission?.approve();
+        if (p?.id !== id) return;
         side = 1;
         editingSideNote = false;
         chat();
         flash("正在整理本篇笔记，完成后自动保存");
-      }, permission);
+      }, permission, notesOnly);
     }
   }
 }
@@ -2511,11 +2975,22 @@ document.onkeydown = (e) => {
     e.preventDefault();
     $("query").focus();
   }
+  if (p && e.ctrlKey && e.key.toLowerCase() === "g" && $("number")) {
+    e.preventDefault();
+    $("number").focus();
+    $("number").select();
+    return;
+  }
   if (!p || /TEXTAREA|INPUT|SELECT/.test(e.target.tagName)) return;
   if (e.key === "ArrowLeft") go(p.page - 1);
   if (e.key === "ArrowRight") go(p.page + 1);
   if (e.key === "Escape") {
-    if (drawing) action("crop");
+    if (formulaBox) {
+      clearFormula();
+      if (drawing) action(drawing);
+      return;
+    }
+    if (drawing) action(drawing);
     else action("back");
   }
 };

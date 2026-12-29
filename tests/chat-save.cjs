@@ -9,7 +9,7 @@ const dir = fs.mkdtempSync(path.join(root, "tmp", "chat-test-"));
 const data = path.join(dir, "tmp/test"),
   lib = path.join(data, "Library");
 for (const file of [
-  "main.cjs",
+  "main.cjs", "books.cjs",
   "package.json",
   "providers.cjs",
   "reading.cjs",

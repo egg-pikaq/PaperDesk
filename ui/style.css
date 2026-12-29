@@ -447,7 +447,7 @@ kbd {
   align-items: center;
   grid-template-columns:
     minmax(160px, 1fr) minmax(76px, 15%) minmax(108px, 20%)
-    60px 85px 35px 35px;
+    60px 85px repeat(3, 35px);
   padding: 19px 16px 19px 22px;
   gap: 8px;
   border-top: 1px solid var(--line);
@@ -687,12 +687,12 @@ dialog .actions {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  mix-blend-mode: multiply;
-  z-index: 1;
+  z-index: 4;
 }
 .highlightOverlay span {
   position: absolute;
-  background: #ffd43880;
+  background: #ffda365e;
+  box-shadow: inset 0 0 0 1px #df9e0040;
 }
 ::highlight(paperdesk) {
   background-color: #ffd43888;
@@ -740,11 +740,17 @@ dialog .actions {
   margin: 0;
 }
 #pages {
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
   border-bottom: 0;
 }
+#pages [data-do="jumpPage"] {
+  color: var(--accent);
+  margin-left: 4px;
+  font-weight: 600;
+}
 #number {
-  width: 50px;
+  width: 62px;
   border: 1px solid var(--line);
   border-radius: 6px;
   text-align: center;
@@ -754,6 +760,21 @@ dialog .actions {
   width: clamp(308px, 26vw, 430px);
   border-left: 1px solid var(--line);
   background: var(--panel);
+}
+#sideTabs {
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+#sideTabs .sideBottom {
+  margin-left: auto;
+  color: var(--accent);
+  background: var(--soft);
+  white-space: nowrap;
+  padding: 7px 8px;
+}
+#sideTabs .sideBottom svg {
+  width: 14px;
+  height: 14px;
 }
 #discussion {
   flex: 1;
@@ -782,6 +803,17 @@ dialog .actions {
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 12px;
+}
+#paperRefs, .chatRefs {
+  font-size: 12px;
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+  margin-bottom: 6px;
+}
+#paperRefs {
+  max-height: 100px;
+  overflow: auto;
 }
 #compose:focus-within {
   border-color: var(--accent);
@@ -886,7 +918,7 @@ textarea:focus-visible {
     grid-template-columns: minmax(145px, 1fr) minmax(68px, 14%) minmax(
         92px,
         18%
-      ) 42px 65px 30px 30px;
+      ) 42px 65px repeat(3, 30px);
   }
   .features {
     gap: 10px;
@@ -979,9 +1011,14 @@ textarea:focus-visible {
   font-size: 11px;
 }
 #saveBar {
-  padding: 6px 15px;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 6px 10px;
   border-top: 1px solid var(--line);
 }
+#saveBar #saved { flex-basis: 100%; }
+#saveBar #organizeNotes { background: var(--soft); font-weight: 600; }
+#saveBar #organizeNotes:disabled { opacity: .55; cursor: default; }
 #apiNotice {
   margin: 10px 0;
   white-space: pre-wrap;
@@ -1177,6 +1214,84 @@ dialog:not([open]):has(#figureScroller) {
   font-size: 12px;
   color: var(--accent);
 }
+
+#modes { flex-wrap: wrap; }
+.sheet.marking #crop { border-color: #ca9000; background: #ffda365e; z-index: 5; }
+#translationPage .katex.objectMark {
+  background: #ffd43880;
+  box-shadow: 0 0 0 2px #ffd43880;
+  border-radius: 3px;
+}
+.figureThumb.objectMark { position: relative; }
+.figureThumb.objectMark::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid #e6ad16;
+  background: #ffda363d;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+#answerModes { display: grid; grid-template-columns: repeat(3,1fr); margin-top: 8px; background:var(--side); border-radius:9px; padding:3px; }
+#answerModes button { font-size:13px; padding:7px 1px; border-radius:7px; }
+#answerModes [aria-pressed=true] { color:white; background:var(--primary); }
+#bookScope { width:104px; padding:5px; font-size:12px; }
+#scope { font-size:11px; line-height:1.45; min-width:0; overflow-wrap:anywhere; }
+#outline details summary { display:flex; align-items:center; cursor:pointer; }
+#outline summary::before { content:"▸"; padding:6px; }
+#outline details[open] summary::before { content:"▾"; }
+#outline summary button { flex:1; min-width:0; font-weight:600; }
+#outline details > button { padding-left:24px; }
+#outline details.current summary { color:var(--accent); background:var(--soft); border-radius:7px; }
+
+.sheet .scanLines { position: absolute; inset: 0; user-select: text; }
+.sheet .scanLines span {
+  position: absolute;
+  white-space: pre;
+  color: transparent;
+  cursor: text;
+  transform-origin: left top;
+  user-select: text;
+}
+.sheet .scanLines span::selection { color: transparent; background: #4c9af86b; }
+.scanStatus {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 4px 9px;
+  z-index: 6;
+  background: var(--soft);
+  color: var(--accent);
+  border-radius: 6px;
+  pointer-events: none;
+  user-select: none;
+}
+
+.sheet .scanLines, .sheet .scanLines .mathFragment { cursor: crosshair; }
+.formulaBox {
+  position: absolute;
+  z-index: 7;
+  outline: 2px solid var(--accent);
+  background: #32b49415;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+.formulaBox i {
+  position:absolute;
+  width:12px;
+  height:12px;
+  background:white;
+  border:2px solid var(--accent);
+  border-radius:50%;
+  cursor:nwse-resize;
+}
+.formulaBox [data-corner^="n"] { top:-6px; }
+.formulaBox [data-corner^="s"] { bottom:-6px; }
+.formulaBox [data-corner$="e"] { right:-6px; }
+.formulaBox [data-corner$="w"] { left:-6px; }
+.formulaBox [data-corner="ne"], .formulaBox [data-corner="sw"] { cursor:nesw-resize; }
 
 .welcomeArt {
   display: grid;

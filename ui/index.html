@@ -104,21 +104,36 @@
           <div id="compose">
             <div id="quoted"></div>
             <div id="attachments"></div>
+            <div id="paperRefs" aria-live="polite" hidden></div>
             <textarea
               id="question"
               rows="3"
               placeholder="问问这篇论文，可用 Ctrl+V 粘贴截图…"
             ></textarea>
             <div class="row">
+              <select id="bookScope" title="问答参考范围" aria-label="问答参考范围">
+                <option value="auto">自动判断</option>
+                <option value="page">仅当前页</option>
+                <option value="near">当前及前后页</option>
+                <option value="chapter">当前章节</option>
+                <option value="search">全文检索</option>
+              </select>
               <small id="scope"></small>
               <div class="space"></div>
               <button class="primary" data-do="send" title="发送问题">
                 <i data-lucide="arrow-up"></i>
               </button>
             </div>
+            <div id="answerModes" role="group" aria-label="回答模式">
+              <button data-do="answerMode" data-v="strict" aria-pressed="true">就题论题</button>
+              <button data-do="answerMode" data-v="expand" aria-pressed="false">扩展回答</button>
+              <button data-do="answerMode" data-v="web" aria-pressed="false">联网研究</button>
+            </div>
           </div>
           <div id="saveBar" hidden class="row">
             <small id="saved"></small
+            ><button id="organizeNotes" data-do="organizeNotes" hidden title="用当前 AI 整理本篇所有笔记">
+              <i data-lucide="sparkles"></i>自动整理</button
             ><button id="sideNoteEdit" data-do="sideNoteEdit" hidden>
               编辑</button
             ><button id="sideFull" data-do="fullNote" hidden>整页</button>

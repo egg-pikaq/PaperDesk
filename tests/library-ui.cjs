@@ -52,7 +52,7 @@ for (let i = 0; i < 5; i++) {
 }
 db.close();
 for (const name of [
-  "main.cjs",
+  "main.cjs", "books.cjs",
   "papers.cjs",
   "ai.cjs",
   "codex-bin.cjs",

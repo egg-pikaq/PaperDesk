@@ -4,6 +4,7 @@ const fs = require("fs"),
   { DatabaseSync } = require("node:sqlite");
 const ai = require("./ai.cjs"),
   papers = require("./papers.cjs");
+const background = process.argv.includes("--paperdesk-background");
 const maintenance = process.argv.includes("--apply-translation-updates");
 const test = process.argv.includes("--paperdesk-test"),
   root = test ? path.join(__dirname, "tmp/test") : __dirname;
@@ -32,7 +33,7 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", (_, argv) => {
-    if (win && !argv.includes("--apply-translation-updates")) {
+    if (win && !argv.includes("--paperdesk-background") && !argv.includes("--apply-translation-updates")) {
       win.restore();
       win.show();
       win.focus();
@@ -43,7 +44,7 @@ if (!app.requestSingleInstanceLock()) {
     .then(open)
     .catch((e) => {
       fs.writeFileSync(here("error.log"), e.stack);
-      if (!maintenance) dialog.showErrorBox("PaperDesk", e.message);
+      if (!maintenance && !background) dialog.showErrorBox("PaperDesk", e.message);
       app.quit();
     });
 }
@@ -54,6 +55,7 @@ app.on("before-quit", () => {
 });
 app.on("window-all-closed", () => app.quit());
 const reading = require("./reading.cjs");
+const books = require("./books.cjs");
 const figureLayout = require("./figures.cjs");
 const { randomUUID } = require("node:crypto");
 const account = () => prefs?.account || "main";
@@ -115,6 +117,9 @@ async function open() {
   auth = ai.status(cwd, account());
   const route = currentRoute();
   if (route) migrateQueue(route);
+  for (const job of jobs) {
+    if (retryable(job, job.error) && !job.retryCount) delete job.error;
+  }
   win = new BrowserWindow({
     title: "PaperDesk",
     width: 1450,
@@ -141,7 +146,7 @@ async function open() {
     (_, cb) => cb({ cancel: true }),
   );
   win.once("ready-to-show", () => {
-    if (!test) win.show();
+    if (!test && !background) win.show();
   });
   win.on("close", () => {
     if (db) db.exec("PRAGMA wal_checkpoint(PASSIVE)");
@@ -392,6 +397,7 @@ function migrateQueue(route) {
 function reportModelChange(previous, route) {
   migrateQueue(route);
   if (!previous || routeKey(previous) !== routeKey(route)) {
+    jobs.forEach(resetRetry);
     searchController?.abort();
     preempt(true);
     for (const job of jobs.filter(interactive)) {
@@ -450,10 +456,19 @@ function priority(j) {
 function ordered() {
   return jobs.slice().sort((a, b) => priority(a) - priority(b));
 }
+const delays = [5000, 15000, 45000, 120000, 300000, 600000];
+function retryable(job, message) {
+  return job.type === "翻译" && /workspace routing discovery failed|stream disconnected before completion|connection reset|error sending request for url|单次请求超过 320 秒/i.test(message || "");
+}
+function resetRetry(job) {
+  delete job.retryAt;
+  delete job.retryCount;
+}
+let retryTimer;
 function selectJob(route) {
   return ordered().find(
     (j) =>
-      !j.error &&
+      !j.error && !(j.retryAt > Date.now()) &&
       docs[j.id] &&
       !docs[j.id].trash &&
       (interactive(j)
@@ -463,10 +478,15 @@ function selectJob(route) {
 }
 async function pump() {
   if (running || searchController || exiting) return;
+  clearTimeout(retryTimer);
+  const now = Date.now();
+  const next = Math.min(...jobs.filter(x => !x.error && x.retryAt > now).map(x => x.retryAt));
+  if (Number.isFinite(next)) retryTimer = setTimeout(pump, Math.min(next - now, 600000));
   const globalRoute = currentRoute();
   const j = selectJob(globalRoute);
   if (!j) return;
   const p = docs[j.id];
+  delete j.retryAt;
   running = j;
   const route = interactive(j) && j.route ? j.route : globalRoute;
   const controller = (external = new AbortController());
@@ -500,16 +520,28 @@ async function pump() {
     }
     save(p);
     const baseNotes = p.notes || "";
+    if (j.notesOnly && !baseNotes.trim()) throw Error("本篇暂无可整理的笔记");
+    const references = (j.referenceIds || []).map(referencePaper);
+    const excerpts = [];
+    if (j.type === "问答") {
+      if (j.mode === "web" && route.provider !== "codex") throw Error("联网研究需要选择 Codex 模型");
+      for (const paper of [p,...references]) {
+        controller.signal.throwIfAborted();
+        excerpts.push(await books.excerpt(paper,j,root,controller.signal,paper !== p));
+      }
+      controller.signal.throwIfAborted();
+    }
     const prompt =
       j.type === "整理笔记"
         ? "整理同一篇论文的读书笔记。使用 Markdown 二、三级标题和要点合并重复观点，保留原有笔记中的个人判断、独立观点、公式和页码引用。用 $...$ 或 $$...$$ 包裹 LaTeX。不添加新事实。只返回完整笔记 Markdown。\n" +
+          (j.notesOnly ? "仅整理以下已有笔记，按主题分组。区分原文摘录、个人理解与疑问，保留引文原话、数据和来源，不要回答笔记里的问题。\n" : "") +
           JSON.stringify({
             title: p.title,
             notes: baseNotes,
-            answer: p.chat[j.answerIndex],
+            answer: j.notesOnly ? undefined : p.chat[j.answerIndex],
           })
-        : ai.request(j, p, prefs.cats);
-    const answer = await askRoute(route, prompt, j.image, controller.signal);
+        : ai.request(j, p, prefs.cats, references, excerpts);
+    const answer = await askRoute({...route,mode:j.mode}, prompt, j.image, controller.signal);
     if (!jobs.includes(j) || exiting || j.cancelled) return;
     if (j.type === "摘要") {
       const data = JSON.parse(
@@ -542,6 +574,7 @@ async function pump() {
           .join(",");
       if (anchors(j.part) !== anchors(answer))
         throw Error("译文缺少图表定位或顺序变化，请重试");
+      resetRetry(j);
       j.offset = (j.offset || 0) + j.part.length;
       j.partial = (j.partial || "") + answer + "\n";
       if (j.offset >= figureLayout.translationSource(p, j.page).length) {
@@ -562,6 +595,8 @@ async function pump() {
       annotate({ id: p.id, notes: note, expected: baseNotes });
     } else
       p.chat.push({
+        mode:j.mode,
+        references: j.referenceIds?.map(id => docs[id]?.title),
         q: j.q,
         quote: j.quote,
         page: j.page,
@@ -570,6 +605,12 @@ async function pump() {
       });
   } catch (e) {
     if (!exiting && jobs.includes(j) && !j.cancelled) {
+      if (route.provider === "codex" && retryable(j,e.message) && (j.retryCount || 0) < delays.length) {
+        j.retryCount = (j.retryCount || 0) + 1;
+        j.retryAt = Date.now() + delays[j.retryCount-1];
+        more = true;
+        return;
+      }
       j.error = e.message.slice(0, 220);
       j.failedRoute = routeKey(route);
       if (
@@ -669,7 +710,8 @@ function snapshot(q = "") {
     selectedRoute,
     searching: !!searchController,
     jobs: ordered().map(
-      ({ key, id, type, error, page, q, route, priorityPage }) => ({
+      ({ key, id, type, error, page, q, route, priorityPage,retryAt,retryCount }) => ({
+        retryAt,retryCount,
         priorityPage,
         trash: !!docs[id]?.trash,
         done: Object.keys(docs[id]?.translations || {}).length,
@@ -698,11 +740,48 @@ function paths(entries) {
   }
   return out;
 }
+// Only explicit references in this question grant access to other papers.
+function referencePaper(id) {
+  const paper = docs[id];
+  if (!paper || paper.trash) throw Error("引用论文已移入回收站或不在本库，请重新复制索引");
+
+  return paper;
+}
+function resolveReferences(question, current) {
+  const ids = [];
+  const text = question.replace(/\[\[PD:([a-f0-9]{16})\]\]/gi, (_, key) => {
+    const matches = Object.keys(docs).filter(id => id.startsWith(key.toLowerCase()));
+    if (matches.length !== 1) throw Error("无法唯一识别引用论文，请重新复制索引");
+    const id = matches[0];
+    if (id === current) return "【当前论文】";
+    referencePaper(id);
+    if (!ids.includes(id)) ids.push(id);
+    return "【引用" + (ids.indexOf(id) + 1) + "】";
+  });
+  if (/\[\[PD:/i.test(text)) throw Error("论文索引不完整，请重新复制");
+  if (ids.length > 5) throw Error("每次最多引用 5 篇其他论文");
+  return {ids, text};
+}
 const permitted = new Set();
 ipcMain.handle("desk", async (e, op, a = {}) => {
   if (e.sender !== win.webContents) throw Error("访问被拒绝");
   const p = docs[a.id];
   switch (op) {
+    case "scanLayer":
+      return books.scanLayer(root, p, a.page);
+    case "scopePreview":
+      return books.plan(p,a,false,root);
+    case "copyReference": {
+      if (!p || p.trash) throw Error("找不到可引用的论文");
+      const token = "[[PD:" + p.id.slice(0, 16) + "]]";
+      resolveReferences(token);
+      require("electron").clipboard.writeText(token);
+      return;
+    }
+    case "previewReferences":
+      return resolveReferences(a.q, p.id).ids.map(id => ({
+        id, title: docs[id].title, local: !!docs[id].local,
+      }));
     case "priorityPage": {
       const j = jobs.find((x) => x.id === p.id && x.type === "翻译");
       if (
@@ -1007,12 +1086,27 @@ ipcMain.handle("desk", async (e, op, a = {}) => {
         );
         if (route.provider !== "codex" && a.confirmed !== route.revision)
           throw Error("API 连接已变化，请重新确认");
-        if (a.type === "整理笔记" && !p.chat[a.answerIndex])
+        const notesOnly = a.type === "整理笔记" && a.notesOnly === true;
+        if (notesOnly) {
+          if (!p.notes?.trim()) throw Error("本篇暂无可整理的笔记");
+          if (jobs.some(job => job.id === p.id && job.type === a.type))
+            throw Error("已有整理任务，请在任务中心查看");
+        } else if (a.type === "整理笔记" && !p.chat[a.answerIndex])
           throw Error("未找到要整理的回答");
+        if (a.mode === "web" && route.provider !== "codex")
+          throw Error("联网研究需在上方手动选择 Codex 模型");
+        const refs = a.type === "问答" ? resolveReferences(a.q, p.id) : null;
+        if (refs && jobs.some(job => job.id === p.id && job.type === "问答" &&
+            job.q === refs.text && (job.referenceIds || []).join() === refs.ids.join()))
+          throw Error("这个问题正在处理中");
+        if (refs?.ids.some(id => docs[id].local && !a.approvedRefs?.includes(id)))
+          throw Error("引用中包含仅本地论文，请确认后再发送");
         add(p, a.type, {
-          answerIndex: a.answerIndex,
+          ...(a.type === "问答" ? {mode:a.mode || "strict",scope:a.scope || "auto"} : {}),
+          ...(refs?.ids.length ? {referenceIds: refs.ids} : {}),
+          ...(notesOnly ? {notesOnly} : {answerIndex: a.answerIndex}),
           route,
-          q: a.q,
+          q: refs?.text ?? a.q,
           quote: a.quote || "",
           page: a.page,
           image: a.image,
@@ -1030,6 +1124,7 @@ ipcMain.handle("desk", async (e, op, a = {}) => {
         if (j === running) stopRequest();
       } else {
         delete j.error;
+        resetRetry(j);
         if (!interactive(j)) prefs.paused = false;
       }
       save();
